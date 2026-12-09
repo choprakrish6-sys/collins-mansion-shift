@@ -6,6 +6,7 @@
   <title>Collins Mansion Shift</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <!-- Three.js 3D Engine -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <!-- FontAwesome Icons -->
@@ -626,6 +627,18 @@
 
       <button onclick="closeAdminPanel()" class="mt-5 w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-2 rounded-lg border border-slate-700 uppercase tracking-widest text-xs">
         Close Panel
+      </button>
+    </div>
+  </div>
+
+  <!-- ADMIN OWNER CHECK (Google sign-in) -->
+  <div id="admin-verify-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-slate-900 border-2 border-purple-500 rounded-xl p-6 shadow-2xl text-center">
+      <h2 class="text-lg font-bold text-purple-400 tracking-wider uppercase mb-3">🔐 Owner Check</h2>
+      <p id="admin-verify-msg" class="text-xs text-slate-300 mb-4"></p>
+      <div id="admin-google-button" class="flex justify-center mb-4"></div>
+      <button onclick="closeAdminVerify()" class="w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-2 rounded-lg border border-slate-700 uppercase tracking-widest text-xs">
+        Cancel
       </button>
     </div>
   </div>
@@ -4665,10 +4678,13 @@
       // Accept the full warning, or the same text cut off anywhere inside the link at the end
       const minAdminLength = adminCode.indexOf('https://');
       if (codeInput.length >= minAdminLength && adminCode.startsWith(codeInput)) {
-        statusEl.innerHTML = '<span class="text-green-400 font-bold">✓ Admin access granted!</span>';
-        showNotification("🔓 Admin panel unlocked!", "success");
         document.getElementById('codes-modal').classList.add('hidden');
-        setTimeout(openAdminPanel, 500);
+        if (adminVerified) {
+          showNotification("🔓 Admin panel unlocked!", "success");
+          openAdminPanel();
+        } else {
+          startAdminGoogleCheck();
+        }
         return;
       }
 
@@ -4697,7 +4713,81 @@
       statusEl.innerHTML = '<span class="text-red-400 font-bold">✗ Invalid code</span>';
     }
 
+    /* ---------- Admin owner check (Google sign-in) ----------
+       Paste the OAuth "Web application" client ID from Google Cloud here. */
+    const GOOGLE_CLIENT_ID = "";
+    // SHA-256 of the owner's Gmail address, so the address itself isn't in the public page.
+    const ADMIN_EMAIL_SHA256 = "9e8787701da59a92acf0dd7bdf95d160a0ab032c77008c47bfeb67cd61fda4ac";
+    let adminVerified = false;
+    let googleSignInReady = false;
+
+    async function sha256Hex(text) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function decodeJwtPayload(token) {
+      const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const json = decodeURIComponent(atob(part).split('').map(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
+      return JSON.parse(json);
+    }
+
+    function closeAdminVerify() {
+      document.getElementById('admin-verify-modal').classList.add('hidden');
+    }
+
+    function startAdminGoogleCheck() {
+      const msg = document.getElementById('admin-verify-msg');
+      const btnBox = document.getElementById('admin-google-button');
+      btnBox.innerHTML = '';
+      document.getElementById('admin-verify-modal').classList.remove('hidden');
+
+      if (!GOOGLE_CLIENT_ID) {
+        msg.textContent = "Admin sign-in isn't set up yet (no Google client ID).";
+        return;
+      }
+      if (!window.google || !google.accounts || !google.accounts.id) {
+        msg.textContent = "Couldn't load Google sign-in. Check your connection and try again.";
+        return;
+      }
+      msg.textContent = "Sign in with the owner's Google account to open the admin panel. Anyone else who signs in will be banned.";
+      if (!googleSignInReady) {
+        google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: handleAdminGoogleCredential });
+        googleSignInReady = true;
+      }
+      google.accounts.id.renderButton(btnBox, { theme: 'filled_black', size: 'large', text: 'signin_with' });
+    }
+
+    async function handleAdminGoogleCredential(response) {
+      closeAdminVerify();
+      let email = '';
+      let verified = false;
+      try {
+        const payload = decodeJwtPayload(response.credential);
+        email = (payload.email || '').trim().toLowerCase();
+        verified = payload.email_verified === true || payload.email_verified === 'true';
+      } catch (e) { /* treated as not the owner */ }
+
+      if (verified && email && (await sha256Hex(email)) === ADMIN_EMAIL_SHA256) {
+        adminVerified = true;
+        showNotification("🔓 Owner verified. Admin panel unlocked!", "success");
+        openAdminPanel();
+        return;
+      }
+
+      // Not the owner: ban the profile that tried it.
+      if (currentUser) {
+        const name = currentUser.username;
+        adminUpdatePlayer(name, u => { u.banned = true; });
+        logoutUser();
+        showNotification(`🚫 Unauthorized admin attempt. ${name} has been banned.`, "danger");
+      } else {
+        showNotification("🚫 Unauthorized admin attempt.", "danger");
+      }
+    }
+
     function openAdminPanel() {
+      if (!adminVerified) return;
       renderAdminPlayers();
       document.getElementById('admin-panel').classList.remove('hidden');
     }
