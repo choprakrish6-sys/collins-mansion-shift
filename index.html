@@ -588,7 +588,7 @@
 
   <!-- ADMIN PANEL (Hidden until unlocked) -->
   <div id="admin-panel" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-sm p-4">
-    <div class="w-full max-w-md bg-slate-900 border-2 border-purple-500 rounded-xl p-6 shadow-2xl max-h-[85vh] overflow-y-auto">
+    <div class="w-full max-w-lgbg-slate-900 border-2 border-purple-500 rounded-xl p-6 shadow-2xl max-h-[85vh] overflow-y-auto">
       <div class="flex justify-between items-center border-b border-purple-500 pb-3 mb-4">
         <h2 class="text-lg font-bold text-purple-400 tracking-wider uppercase">⚙️ ADMIN PANEL</h2>
         <button onclick="closeAdminPanel()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
@@ -610,6 +610,15 @@
           <button onclick="unlockAllTrophies()" class="w-full bg-purple-700 hover:bg-purple-600 text-white font-bold py-2 rounded-lg border border-purple-600 uppercase tracking-widest text-xs transition">
             Unlock All
           </button>
+        </div>
+
+        <div class="bg-purple-950/50 border border-purple-700 rounded-lg p-3">
+          <p class="text-xs text-purple-300 font-bold mb-2">👥 Manage Players</p>
+          <div class="flex gap-2 mb-2">
+            <input type="number" id="admin-token-amount" value="100" min="1" class="w-24 bg-slate-900 border border-slate-700 text-slate-200 px-2 py-1.5 rounded-lg text-xs" />
+            <span class="text-2xs text-slate-400 self-center">tokens per "Give" click</span>
+          </div>
+          <div id="admin-players-list" class="space-y-2"></div>
         </div>
 
         <p class="text-xs text-purple-400 text-center italic">Admin access granted</p>
@@ -1389,6 +1398,11 @@
       const existingUser = users[nameInput];
 
       if (existingUser) {
+        if (existingUser.banned) {
+          errBox.textContent = "ACCESS REVOKED: This officer has been banned by an admin.";
+          errBox.classList.remove('hidden');
+          return;
+        }
         if (existingUser.password && existingUser.password !== passInput) {
           errBox.textContent = "ACCESS DENIED: Invalid Passcode.";
           errBox.classList.remove('hidden');
@@ -1474,8 +1488,8 @@
           document.getElementById('login-password').focus();
         };
         btn.innerHTML = `
-          <span><i class="fa-solid fa-user-shield text-slate-500 mr-2"></i>${u.username}</span>
-          <span class="text-amber-400 font-bold"><i class="fa-solid fa-gem text-2xs mr-1"></i>${u.gems}</span>
+          <span class="${u.banned ? 'text-red-400 line-through' : ''}"><i class="fa-solid fa-user-shield text-slate-500 mr-2"></i>${u.username}</span>
+          ${u.banned ? '<span class="text-red-500 font-bold">BANNED</span>' : `<span class="text-amber-400 font-bold"><i class="fa-solid fa-gem text-2xs mr-1"></i>${u.gems}</span>`}
         `;
         container.appendChild(btn);
       });
@@ -4648,13 +4662,13 @@
       // Admin unlock code - exact Tailwind warning
       const adminCode = "Warning: cdn.tailwindcss.com should not be used in production. To use Tailwind CSS in production, install it as a PostCSS plugin or use the Tailwind CLI: https://tailwindcss.com/docs/installation";
       
-      if (codeInput === adminCode) {
+      // Accept the full warning, or the same text cut off anywhere inside the link at the end
+      const minAdminLength = adminCode.indexOf('https://');
+      if (codeInput.length >= minAdminLength && adminCode.startsWith(codeInput)) {
         statusEl.innerHTML = '<span class="text-green-400 font-bold">✓ Admin access granted!</span>';
         showNotification("🔓 Admin panel unlocked!", "success");
         document.getElementById('codes-modal').classList.add('hidden');
-        setTimeout(() => {
-          document.getElementById('admin-panel').classList.remove('hidden');
-        }, 500);
+        setTimeout(openAdminPanel, 500);
         return;
       }
 
@@ -4683,6 +4697,11 @@
       statusEl.innerHTML = '<span class="text-red-400 font-bold">✗ Invalid code</span>';
     }
 
+    function openAdminPanel() {
+      renderAdminPlayers();
+      document.getElementById('admin-panel').classList.remove('hidden');
+    }
+
     function closeAdminPanel() {
       document.getElementById('admin-panel').classList.add('hidden');
     }
@@ -4695,7 +4714,87 @@
         saveUsersData(users);
         document.getElementById('menu-gems-display').textContent = currentUser.gems;
         showNotification(`🎁 +${amount} tokens received!`, "success");
+        renderAdminPlayers();
       }
+    }
+
+    // Change one saved player. The logged-in player's live object is the source of truth for them.
+    function adminUpdatePlayer(username, change) {
+      const users = getUsersData();
+      if (!users[username]) return;
+      if (currentUser && currentUser.username === username) {
+        change(currentUser);
+        users[username] = currentUser;
+      } else {
+        change(users[username]);
+      }
+      saveUsersData(users);
+    }
+
+    function adminGiveTokens(username) {
+      const amount = parseInt(document.getElementById('admin-token-amount').value, 10);
+      if (!amount || amount < 1) {
+        showNotification("⚠️ Enter a token amount of 1 or more.", "warning");
+        return;
+      }
+      adminUpdatePlayer(username, u => { u.gems = (u.gems || 0) + amount; });
+      if (currentUser) document.getElementById('menu-gems-display').textContent = currentUser.gems;
+      showNotification(`🎁 Gave ${amount} tokens to ${username}.`, "success");
+      renderAdminPlayers();
+      renderSavedProfilesList();
+    }
+
+    function adminToggleBan(username) {
+      let nowBanned = false;
+      adminUpdatePlayer(username, u => { u.banned = !u.banned; nowBanned = u.banned; });
+      showNotification(nowBanned ? `🚫 ${username} has been banned.` : `✅ ${username} has been unbanned.`, nowBanned ? "danger" : "success");
+      if (nowBanned && currentUser && currentUser.username === username) {
+        closeAdminPanel();
+        logoutUser();
+        return;
+      }
+      renderAdminPlayers();
+      renderSavedProfilesList();
+    }
+
+    function renderAdminPlayers() {
+      const list = document.getElementById('admin-players-list');
+      if (!list) return;
+      list.innerHTML = '';
+      const users = getUsersData();
+      const names = Object.keys(users);
+      if (names.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 italic">No saved players on this device.</p>';
+        return;
+      }
+      names.forEach(uname => {
+        const u = (currentUser && currentUser.username === uname) ? currentUser : users[uname];
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-2 bg-slate-950 border ' + (u.banned ? 'border-red-800' : 'border-slate-800') + ' rounded p-2';
+
+        const info = document.createElement('div');
+        info.className = 'flex-1 min-w-0 text-xs';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'font-bold truncate ' + (u.banned ? 'text-red-400 line-through' : 'text-slate-200');
+        nameEl.textContent = uname + (currentUser && currentUser.username === uname ? ' (you)' : '');
+        const gemsEl = document.createElement('div');
+        gemsEl.className = 'text-amber-400';
+        gemsEl.textContent = `💎 ${u.gems || 0}` + (u.banned ? '  ·  BANNED' : '');
+        info.append(nameEl, gemsEl);
+
+        const giveBtn = document.createElement('button');
+        giveBtn.className = 'bg-purple-700 hover:bg-purple-600 text-white font-bold px-2 py-1 rounded text-2xs uppercase';
+        giveBtn.textContent = 'Give';
+        giveBtn.onclick = () => adminGiveTokens(uname);
+
+        const banBtn = document.createElement('button');
+        banBtn.className = (u.banned ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-red-700 hover:bg-red-600') + ' text-white font-bold px-2 py-1 rounded text-2xs uppercase';
+        banBtn.textContent = u.banned ? 'Unban' : 'Ban';
+        banBtn.onclick = () => adminToggleBan(uname);
+
+        row.append(info, giveBtn, banBtn);
+        list.appendChild(row);
+      });
     }
 
     function unlockAllTrophies() {
